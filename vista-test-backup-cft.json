@@ -1,0 +1,397 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Deploy VEHU (WorldVistA) on AWS Fargate",
+  "Parameters": {
+    "VpcId": {
+      "Type": "AWS::EC2::VPC::Id"
+    },
+    "SubnetIds": {
+      "Type": "List<AWS::EC2::Subnet::Id>"
+    },
+    "VpcCidr": {
+      "Type": "String",
+      "Default": "10.0.0.0/16"
+    },
+    "SourceCidr": {
+      "Type": "String",
+      "Default": "0.0.0.0/0"
+    }
+  },
+  "Resources": {
+    "VaiuCluster": {
+      "Type": "AWS::ECS::Cluster",
+      "Properties": {
+        "ClusterName": "vaiu-cluster"
+      }
+    },
+    "VaiuTaskExecutionRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "vaiu-task-execution-role",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+        ]
+      }
+    },
+    "VaiuSecGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "vaiu-secgroup",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 2222,
+            "ToPort": 2222,
+            "CidrIp": {
+              "Ref": "SourceCidr"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 22,
+            "ToPort": 22,
+            "CidrIp": {
+              "Ref": "VpcCidr"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8001,
+            "ToPort": 8001,
+            "CidrIp": {
+              "Ref": "SourceCidr"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8089,
+            "ToPort": 8089,
+            "CidrIp": {
+              "Ref": "SourceCidr"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 9430,
+            "ToPort": 9430,
+            "CidrIp": {
+              "Ref": "SourceCidr"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 5001,
+            "ToPort": 5001,
+            "CidrIp": {
+              "Ref": "SourceCidr"
+            }
+          }
+        ]
+      }
+    },
+    "VaiuNLB": {
+      "Type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+      "Properties": {
+        "Name": "vaiu-nlb",
+        "Type": "network",
+        "Subnets": {
+          "Ref": "SubnetIds"
+        }
+      }
+    },
+    "TG22": {
+      "Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+      "Properties": {
+        "Name": "vaiu-tg-22",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "Protocol": "TCP",
+        "Port": 22,
+        "TargetType": "ip",
+        "HealthCheckProtocol": "TCP"
+      }
+    },
+    "TG8001": {
+      "Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+      "Properties": {
+        "Name": "vaiu-tg-8001",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "Protocol": "TCP",
+        "Port": 8001,
+        "TargetType": "ip",
+        "HealthCheckProtocol": "TCP"
+      }
+    },
+    "TG8089": {
+      "Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+      "Properties": {
+        "Name": "vaiu-tg-8089",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "Protocol": "TCP",
+        "Port": 8089,
+        "TargetType": "ip",
+        "HealthCheckProtocol": "TCP",
+        "HealthyThresholdCount": 3,
+        "UnhealthyThresholdCount": 3,
+        "HealthCheckTimeoutSeconds": 10,
+        "HealthCheckIntervalSeconds": 20
+      }
+    },
+    "TG9430": {
+      "Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+      "Properties": {
+        "Name": "vaiu-tg-9430",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "Protocol": "TCP",
+        "Port": 9430,
+        "TargetType": "ip",
+        "HealthCheckProtocol": "TCP"
+      }
+    },
+    "TG5001": {
+      "Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+      "Properties": {
+        "Name": "vaiu-tg-5001",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "Protocol": "TCP",
+        "Port": 5001,
+        "TargetType": "ip",
+        "HealthCheckProtocol": "TCP"
+      }
+    },
+    "L22": {
+      "Type": "AWS::ElasticLoadBalancingV2::Listener",
+      "Properties": {
+        "LoadBalancerArn": {
+          "Ref": "VaiuNLB"
+        },
+        "Protocol": "TCP",
+        "Port": 2222,
+        "DefaultActions": [
+          {
+            "Type": "forward",
+            "TargetGroupArn": {
+              "Ref": "TG22"
+            }
+          }
+        ]
+      }
+    },
+    "L8001": {
+      "Type": "AWS::ElasticLoadBalancingV2::Listener",
+      "Properties": {
+        "LoadBalancerArn": {
+          "Ref": "VaiuNLB"
+        },
+        "Protocol": "TCP",
+        "Port": 8001,
+        "DefaultActions": [
+          {
+            "Type": "forward",
+            "TargetGroupArn": {
+              "Ref": "TG8001"
+            }
+          }
+        ]
+      }
+    },
+    "L8089": {
+      "Type": "AWS::ElasticLoadBalancingV2::Listener",
+      "Properties": {
+        "LoadBalancerArn": {
+          "Ref": "VaiuNLB"
+        },
+        "Protocol": "TCP",
+        "Port": 8089,
+        "DefaultActions": [
+          {
+            "Type": "forward",
+            "TargetGroupArn": {
+              "Ref": "TG8089"
+            }
+          }
+        ]
+      }
+    },
+    "L9430": {
+      "Type": "AWS::ElasticLoadBalancingV2::Listener",
+      "Properties": {
+        "LoadBalancerArn": {
+          "Ref": "VaiuNLB"
+        },
+        "Protocol": "TCP",
+        "Port": 9430,
+        "DefaultActions": [
+          {
+            "Type": "forward",
+            "TargetGroupArn": {
+              "Ref": "TG9430"
+            }
+          }
+        ]
+      }
+    },
+    "L5001": {
+      "Type": "AWS::ElasticLoadBalancingV2::Listener",
+      "Properties": {
+        "LoadBalancerArn": {
+          "Ref": "VaiuNLB"
+        },
+        "Protocol": "TCP",
+        "Port": 5001,
+        "DefaultActions": [
+          {
+            "Type": "forward",
+            "TargetGroupArn": {
+              "Ref": "TG5001"
+            }
+          }
+        ]
+      }
+    },
+    "VaiuVEHUTask": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Properties": {
+        "Family": "vaiu-vehu-task",
+        "Cpu": "512",
+        "Memory": "1024",
+        "NetworkMode": "awsvpc",
+        "RequiresCompatibilities": [
+          "FARGATE"
+        ],
+        "ExecutionRoleArn": {
+          "Ref": "VaiuTaskExecutionRole"
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "vaiu-vehu",
+            "Image": "worldvista/vehu:latest",
+            "PortMappings": [
+              {
+                "ContainerPort": 22
+              },
+              {
+                "ContainerPort": 8001
+              },
+              {
+                "ContainerPort": 8089
+              },
+              {
+                "ContainerPort": 9430
+              },
+              {
+                "ContainerPort": 5001
+              }
+            ],
+            "Essential": true
+          }
+        ]
+      }
+    },
+    "VaiuVEHUService": {
+      "Type": "AWS::ECS::Service",
+      "DependsOn": [
+        "L22",
+        "L8001",
+        "L8089",
+        "L9430",
+        "L5001"
+      ],
+      "Properties": {
+        "Cluster": {
+          "Ref": "VaiuCluster"
+        },
+        "DesiredCount": 1,
+        "LaunchType": "FARGATE",
+        "NetworkConfiguration": {
+          "AwsvpcConfiguration": {
+            "AssignPublicIp": "ENABLED",
+            "Subnets": {
+              "Ref": "SubnetIds"
+            },
+            "SecurityGroups": [
+              {
+                "Ref": "VaiuSecGroup"
+              }
+            ]
+          }
+        },
+        "TaskDefinition": {
+          "Ref": "VaiuVEHUTask"
+        },
+        "LoadBalancers": [
+          {
+            "ContainerName": "vaiu-vehu",
+            "ContainerPort": 22,
+            "TargetGroupArn": {
+              "Ref": "TG22"
+            }
+          },
+          {
+            "ContainerName": "vaiu-vehu",
+            "ContainerPort": 8001,
+            "TargetGroupArn": {
+              "Ref": "TG8001"
+            }
+          },
+          {
+            "ContainerName": "vaiu-vehu",
+            "ContainerPort": 8089,
+            "TargetGroupArn": {
+              "Ref": "TG8089"
+            }
+          },
+          {
+            "ContainerName": "vaiu-vehu",
+            "ContainerPort": 9430,
+            "TargetGroupArn": {
+              "Ref": "TG9430"
+            }
+          },
+          {
+            "ContainerName": "vaiu-vehu",
+            "ContainerPort": 5001,
+            "TargetGroupArn": {
+              "Ref": "TG5001"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "NLBEndpoint": {
+      "Description": "Network Load Balancer DNS",
+      "Value": {
+        "Fn::GetAtt": [
+          "VaiuNLB",
+          "DNSName"
+        ]
+      }
+    }
+  }
+}
