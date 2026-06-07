@@ -1,6 +1,6 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Deploy VEHU (WorldVistA) on AWS Fargate",
+  "Description": "Deploy VEHU (WorldVistA) on AWS Fargate with EFS persistence",
   "Parameters": {
     "VpcId": {
       "Type": "AWS::EC2::VPC::Id"
@@ -8,13 +8,25 @@
     "SubnetIds": {
       "Type": "List<AWS::EC2::Subnet::Id>"
     },
+
     "VpcCidr": {
       "Type": "String",
       "Default": "10.0.0.0/16"
     },
-    "SourceCidr": {
+    "VehuImageTag": {
       "Type": "String",
-      "Default": "0.0.0.0/0"
+      "Default": "latest",
+      "Description": "worldvista/vehu image tag (matches deployed stack default; pin e.g. 202504 for production)"
+    },
+    "EfsPosixUid": {
+      "Type": "Number",
+      "Default": 1000,
+      "Description": "POSIX uid for EFS access point (match vehu user inside container)"
+    },
+    "EfsPosixGid": {
+      "Type": "Number",
+      "Default": 1000,
+      "Description": "POSIX gid for EFS access point (match vehu group inside container)"
     }
   },
   "Resources": {
@@ -45,6 +57,141 @@
         ]
       }
     },
+    "VaiuTaskRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "vaiu-task-role",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "vaiu-efs-access",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "elasticfilesystem:ClientMount",
+                    "elasticfilesystem:ClientWrite"
+                  ],
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "VaiuEfsFileSystem",
+                        "Arn"
+                      ]
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "elasticfilesystem:AccessPointArn": {
+                        "Fn::GetAtt": [
+                          "VaiuEfsAccessPoint",
+                          "Arn"
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "VaiuEfsSecGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "EFS NFS access from VEHU ECS tasks",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 2049,
+            "ToPort": 2049,
+            "SourceSecurityGroupId": {
+              "Ref": "VaiuSecGroup"
+            }
+          }
+        ]
+      }
+    },
+    "VaiuEfsFileSystem": {
+      "Type": "AWS::EFS::FileSystem",
+      "Properties": {
+        "Encrypted": true,
+        "PerformanceMode": "generalPurpose",
+        "ThroughputMode": "bursting",
+        "FileSystemTags": [
+          {
+            "Key": "Name",
+            "Value": "vaiu-vehu-data"
+          }
+        ]
+      }
+    },
+    "VaiuEfsAccessPoint": {
+      "Type": "AWS::EFS::AccessPoint",
+      "Properties": {
+        "FileSystemId": {
+          "Ref": "VaiuEfsFileSystem"
+        },
+        "PosixUser": {
+          "Uid": {
+            "Ref": "EfsPosixUid"
+          },
+          "Gid": {
+            "Ref": "EfsPosixGid"
+          }
+        },
+        "RootDirectory": {
+          "CreationInfo": {
+            "OwnerUid": {
+              "Ref": "EfsPosixUid"
+            },
+            "OwnerGid": {
+              "Ref": "EfsPosixGid"
+            },
+            "Permissions": "755"
+          },
+          "Path": "/vehu2"
+        }
+      }
+    },
+    "VaiuEfsMountTarget": {
+      "Type": "AWS::EFS::MountTarget",
+      "Properties": {
+        "FileSystemId": {
+          "Ref": "VaiuEfsFileSystem"
+        },
+        "SubnetId": {
+          "Fn::Select": [
+            0,
+            {
+              "Ref": "SubnetIds"
+            }
+          ]
+        },
+        "SecurityGroups": [
+          {
+            "Ref": "VaiuEfsSecGroup"
+          }
+        ]
+      }
+    },
     "VaiuSecGroup": {
       "Type": "AWS::EC2::SecurityGroup",
       "Properties": {
@@ -55,51 +202,82 @@
         "SecurityGroupIngress": [
           {
             "IpProtocol": "tcp",
-            "FromPort": 2222,
-            "ToPort": 2222,
-            "CidrIp": {
-              "Ref": "SourceCidr"
-            }
-          },
-          {
-            "IpProtocol": "tcp",
             "FromPort": 22,
             "ToPort": 22,
             "CidrIp": {
               "Ref": "VpcCidr"
-            }
+            },
+            "Description": "SSH from VPC"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 2222,
+            "ToPort": 2222,
+            "CidrIp": "24.192.89.124/32",
+            "Description": "MattC"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 2222,
+            "ToPort": 2222,
+            "CidrIp": "136.32.186.165/32",
+            "Description": "Spence"
           },
           {
             "IpProtocol": "tcp",
             "FromPort": 8001,
             "ToPort": 8001,
-            "CidrIp": {
-              "Ref": "SourceCidr"
-            }
+            "CidrIp": "24.192.89.124/32",
+            "Description": "MattC"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8001,
+            "ToPort": 8001,
+            "CidrIp": "136.32.186.165/32",
+            "Description": "Spence"
           },
           {
             "IpProtocol": "tcp",
             "FromPort": 8089,
             "ToPort": 8089,
-            "CidrIp": {
-              "Ref": "SourceCidr"
-            }
+            "CidrIp": "24.192.89.124/32",
+            "Description": "MattC"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8089,
+            "ToPort": 8089,
+            "CidrIp": "136.32.186.165/32",
+            "Description": "Spence"
           },
           {
             "IpProtocol": "tcp",
             "FromPort": 9430,
             "ToPort": 9430,
-            "CidrIp": {
-              "Ref": "SourceCidr"
-            }
+            "CidrIp": "24.192.89.124/32",
+            "Description": "MattC"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 9430,
+            "ToPort": 9430,
+            "CidrIp": "136.32.186.165/32",
+            "Description": "Spence"
           },
           {
             "IpProtocol": "tcp",
             "FromPort": 5001,
             "ToPort": 5001,
-            "CidrIp": {
-              "Ref": "SourceCidr"
-            }
+            "CidrIp": "24.192.89.124/32",
+            "Description": "MattC"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 5001,
+            "ToPort": 5001,
+            "CidrIp": "136.32.186.165/32",
+            "Description": "Spence"
           }
         ]
       }
@@ -137,7 +315,8 @@
         "Protocol": "TCP",
         "Port": 8001,
         "TargetType": "ip",
-        "HealthCheckProtocol": "TCP"
+        "HealthCheckProtocol": "TCP",
+        "HealthCheckPort": "22"
       }
     },
     "TG8089": {
@@ -151,6 +330,7 @@
         "Port": 8089,
         "TargetType": "ip",
         "HealthCheckProtocol": "TCP",
+        "HealthCheckPort": "22",
         "HealthyThresholdCount": 3,
         "UnhealthyThresholdCount": 3,
         "HealthCheckTimeoutSeconds": 10,
@@ -167,7 +347,12 @@
         "Protocol": "TCP",
         "Port": 9430,
         "TargetType": "ip",
-        "HealthCheckProtocol": "TCP"
+        "HealthCheckProtocol": "TCP",
+        "HealthCheckPort": "22",
+        "HealthyThresholdCount": 2,
+        "UnhealthyThresholdCount": 5,
+        "HealthCheckTimeoutSeconds": 10,
+        "HealthCheckIntervalSeconds": 30
       }
     },
     "TG5001": {
@@ -180,7 +365,8 @@
         "Protocol": "TCP",
         "Port": 5001,
         "TargetType": "ip",
-        "HealthCheckProtocol": "TCP"
+        "HealthCheckProtocol": "TCP",
+        "HealthCheckPort": "22"
       }
     },
     "L22": {
@@ -273,12 +459,24 @@
         ]
       }
     },
+    "VaiuLogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": "/ecs/vaiu-vehu",
+        "RetentionInDays": 14
+      }
+    },
     "VaiuVEHUTask": {
       "Type": "AWS::ECS::TaskDefinition",
+      "DependsOn": [
+        "VaiuLogGroup",
+        "VaiuEfsMountTarget",
+        "VaiuEfsAccessPoint"
+      ],
       "Properties": {
         "Family": "vaiu-vehu-task",
-        "Cpu": "512",
-        "Memory": "1024",
+        "Cpu": "1024",
+        "Memory": "2048",
         "NetworkMode": "awsvpc",
         "RequiresCompatibilities": [
           "FARGATE"
@@ -286,10 +484,84 @@
         "ExecutionRoleArn": {
           "Ref": "VaiuTaskExecutionRole"
         },
+        "TaskRoleArn": {
+          "Ref": "VaiuTaskRole"
+        },
+        "Volumes": [
+          {
+            "Name": "vehu-data",
+            "EFSVolumeConfiguration": {
+              "FilesystemId": {
+                "Ref": "VaiuEfsFileSystem"
+              },
+              "TransitEncryption": "ENABLED",
+              "AuthorizationConfig": {
+                "AccessPointId": {
+                  "Ref": "VaiuEfsAccessPoint"
+                },
+                "IAM": "ENABLED"
+              }
+            }
+          }
+        ],
         "ContainerDefinitions": [
           {
+            "Name": "vaiu-vehu-init",
+            "Image": {
+              "Fn::Sub": "worldvista/vehu:${VehuImageTag}"
+            },
+            "Essential": false,
+            "EntryPoint": [
+              "sh",
+              "-c"
+            ],
+            "User": {
+              "Fn::Join": [
+                ":",
+                [
+                  {
+                    "Ref": "EfsPosixUid"
+                  },
+                  {
+                    "Ref": "EfsPosixGid"
+                  }
+                ]
+              ]
+            },
+            "MountPoints": [
+              {
+                "SourceVolume": "vehu-data",
+                "ContainerPath": "/persist",
+                "ReadOnly": false
+              }
+            ],
+            "Command": [
+              "MARKER=/persist/.vehu-initialized; if [ -f \"$MARKER\" ]; then echo 'EFS already initialized; skipping seed'; exit 0; fi; if [ -d /home/vehu ] && [ \"$(ls -A /home/vehu 2>/dev/null)\" ]; then echo 'Seeding EFS from /home/vehu (tar, excluding .git)'; ( while sleep 60; do echo \"seed in progress $(date -u +%H:%M:%S)\"; done ) & HB=$!; tar -C /home/vehu --exclude='.git' -cf - . | tar -C /persist -xf -; RC=$?; kill $HB 2>/dev/null; wait $HB 2>/dev/null; if [ $RC -ne 0 ]; then echo \"Seed failed with exit $RC\"; exit 1; fi; else echo 'WARNING: /home/vehu empty in image; starting with empty volume'; fi; touch \"$MARKER\"; echo 'EFS seed complete'"
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "VaiuLogGroup"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "init"
+              }
+            }
+          },
+          {
             "Name": "vaiu-vehu",
-            "Image": "worldvista/vehu:latest",
+            "Image": {
+              "Fn::Sub": "worldvista/vehu:${VehuImageTag}"
+            },
+            "DependsOn": [
+              {
+                "ContainerName": "vaiu-vehu-init",
+                "Condition": "SUCCESS"
+              }
+            ],
             "PortMappings": [
               {
                 "ContainerPort": 22
@@ -307,7 +579,26 @@
                 "ContainerPort": 5001
               }
             ],
-            "Essential": true
+            "MountPoints": [
+              {
+                "SourceVolume": "vehu-data",
+                "ContainerPath": "/home/vehu",
+                "ReadOnly": false
+              }
+            ],
+            "Essential": true,
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "VaiuLogGroup"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "vehu"
+              }
+            }
           }
         ]
       }
@@ -319,7 +610,8 @@
         "L8001",
         "L8089",
         "L9430",
-        "L5001"
+        "L5001",
+        "VaiuEfsMountTarget"
       ],
       "Properties": {
         "Cluster": {
@@ -327,6 +619,19 @@
         },
         "DesiredCount": 1,
         "LaunchType": "FARGATE",
+        "PlatformVersion": "LATEST",
+        "DeploymentController": {
+          "Type": "ECS"
+        },
+        "DeploymentConfiguration": {
+          "MaximumPercent": 100,
+          "MinimumHealthyPercent": 0,
+          "DeploymentCircuitBreaker": {
+            "Enable": true,
+            "Rollback": true
+          }
+        },
+        "HealthCheckGracePeriodSeconds": 300,
         "NetworkConfiguration": {
           "AwsvpcConfiguration": {
             "AssignPublicIp": "ENABLED",
@@ -391,6 +696,18 @@
           "VaiuNLB",
           "DNSName"
         ]
+      }
+    },
+    "EfsFileSystemId": {
+      "Description": "EFS file system ID for VEHU persistent data",
+      "Value": {
+        "Ref": "VaiuEfsFileSystem"
+      }
+    },
+    "EfsAccessPointId": {
+      "Description": "EFS access point ID mounted at /home/vehu in the VEHU container",
+      "Value": {
+        "Ref": "VaiuEfsAccessPoint"
       }
     }
   }
